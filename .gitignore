@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+.conda/
+
+# OS & editor / Office temporary files
+.DS_Store
+Thumbs.db
+.vscode/
+~$*
+*.qgz
+
+# Large local Curiosity/S5Mars datasets and generated previews
+local_data/
+downloads/
+tmp/
+s5mars/
+pds_msl_labels/
+visual_orbit/*.img
+visual_orbit/*.xml
+visual_orbit/crops/
+dem/
+utilities/*.csv
+utilities/*.xml
+*.aux.xml
+s5mars_manifest_stage*.csv
+final_splits/
+previews/
+preview_*.html

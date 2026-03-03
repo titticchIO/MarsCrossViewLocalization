@@ -1,0 +1,9 @@
+# Core data and image processing stack
+numpy
+pandas
+pillow
+requests
+tqdm
+
+# Optional: needed to regenerate orbital crops from PDS/HiRISE rasters (requires GDAL/rasterio)
+# rasterio
