@@ -32,3 +32,24 @@ s5mars_manifest_stage*.csv
 final_splits/
 previews/
 preview_*.html
+
+# Training outputs and logs
+checkpoints/
+runs/
+wandb/
+log/
+*.pt
+*.pth
+*.ckpt
+*.log
+
+# Perseverance local datasets, caches, and orbital rasters
+cache/
+*_raw/
+*_cache/
+rover_perseverance/
+perseverance/orbit_perseverance/m20_orbital_map.xml
+perseverance/orbit_perseverance/m20_orbital_map.img
+perseverance/orbit_perseverance/m20_orbital_dem.img
+perseverance/orbit_perseverance/m20_orbital_dem.xml
+perseverance/orbit_perseverance/crops/
