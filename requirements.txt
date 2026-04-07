@@ -1,9 +1,12 @@
-# Core data and image processing stack
+# Core data, vision, and deep learning stack
 numpy
 pandas
 pillow
+matplotlib
 requests
 tqdm
+torch
+torchvision
 
 # Optional: needed to regenerate orbital crops from PDS/HiRISE rasters (requires GDAL/rasterio)
 # rasterio
