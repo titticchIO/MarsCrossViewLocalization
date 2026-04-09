@@ -165,6 +165,18 @@ def parse_args():
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--lr", type=float, default=1e-4)
     parser.add_argument("--margin", type=float, default=1.0)
+    parser.add_argument(
+        "--min-negative-distance",
+        type=float,
+        default=100.0,
+        help="Minimum distance in meters required for negative pairs.",
+    )
+    parser.add_argument(
+        "--negative-sampling-attempts",
+        type=int,
+        default=100,
+        help="Random attempts used to find a valid train-time negative pair.",
+    )
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument(
         "--output-dir",
@@ -191,6 +203,8 @@ if __name__ == "__main__":
         root_dir=args.root_dir,
         is_train=True,
         cache_manifest=args.cache_manifest,
+        min_negative_distance=args.min_negative_distance,
+        negative_sampling_attempts=args.negative_sampling_attempts,
     )
 
     # DataLoader di training: crea batch e mischia i sample a ogni epoca.
@@ -208,6 +222,8 @@ if __name__ == "__main__":
         root_dir=args.root_dir,
         is_train=False,
         cache_manifest=args.cache_manifest,
+        min_negative_distance=args.min_negative_distance,
+        negative_sampling_attempts=args.negative_sampling_attempts,
     )
 
     # In validation non mischiamo i sample, cosi' le metriche restano riproducibili.
@@ -226,6 +242,8 @@ if __name__ == "__main__":
 
     # Tiene traccia della miglior validation loss per salvare best.pt.
     best_val_loss = float("inf")
+    # Tiene traccia anche della miglior accuracy, che puo' scegliere un'epoca diversa.
+    best_val_acc = 0.0
 
     for epoch in range(args.epochs):
         # Una epoca di training aggiorna i pesi del modello.
@@ -277,3 +295,8 @@ if __name__ == "__main__":
         if val_loss < best_val_loss:
             best_val_loss = val_loss
             torch.save(checkpoint, output_dir / "best.pt")
+
+        # Salva anche il miglior modello secondo la validation accuracy.
+        if val_acc > best_val_acc:
+            best_val_acc = val_acc
+            torch.save(checkpoint, output_dir / "best_val_acc.pt")

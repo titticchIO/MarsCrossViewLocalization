@@ -5,7 +5,13 @@ from torchvision.models import MobileNet_V2_Weights, mobilenet_v2
 
 
 class MobileNetV2Encoder(nn.Module):
-    def __init__(self, embedding_dim=256, pretrained=True, dropout=0.3):
+    def __init__(
+        self,
+        embedding_dim=256,
+        pretrained=True,
+        dropout=0.3,
+        trainable_backbone_layers=4,
+    ):
         super().__init__()
 
         # Se pretrained=True carichiamo MobileNetV2 con pesi ImageNet.
@@ -13,8 +19,32 @@ class MobileNetV2Encoder(nn.Module):
         weights = MobileNet_V2_Weights.DEFAULT if pretrained else None
         backbone = mobilenet_v2(weights=weights)
 
+        self.trainable_backbone_layers = trainable_backbone_layers
         # Usiamo solo la parte convoluzionale di MobileNetV2 come estrattore di feature.
         self.features = backbone.features
+
+        if self.trainable_backbone_layers < 0:
+            raise ValueError("trainable_backbone_layers must be >= 0.")
+        if self.trainable_backbone_layers > len(self.features):
+            raise ValueError(
+                f"trainable_backbone_layers must be <= {len(self.features)} "
+                "for MobileNetV2."
+            )
+
+        # Di base congeliamo tutti i blocchi della backbone.
+        self._frozen_feature_blocks = list(self.features)
+        for param in self.features.parameters():
+            param.requires_grad = False
+
+        # Poi riattiviamo solo gli ultimi blocchi, cosi' il fine-tuning resta controllato.
+        if self.trainable_backbone_layers > 0:
+            trainable_blocks = list(self.features)[-self.trainable_backbone_layers :]
+            self._frozen_feature_blocks = list(self.features)[
+                : -self.trainable_backbone_layers
+            ]
+            for block in trainable_blocks:
+                for param in block.parameters():
+                    param.requires_grad = True
         # Global Average Pooling: riduce la feature map a un vettore da 1280 valori.
         self.pool = nn.AdaptiveAvgPool2d((1, 1))
         # Projector: trasforma le feature MobileNet in un embedding compatto.
@@ -25,6 +55,15 @@ class MobileNetV2Encoder(nn.Module):
             nn.Dropout(dropout),
             nn.Linear(embedding_dim, embedding_dim),
         )
+
+    def train(self, mode=True):
+        super().train(mode)
+        if mode:
+            # I blocchi congelati restano in eval anche durante il training:
+            # cosi' le BatchNorm non aggiornano le loro statistiche interne.
+            for block in self._frozen_feature_blocks:
+                block.eval()
+        return self
 
     def forward(self, x):
         # Estrae feature visive con MobileNetV2.
@@ -42,12 +81,20 @@ class MobileNetV2Encoder(nn.Module):
 
 
 class CrossViewSiameseNetwork(nn.Module):
-    def __init__(self, embedding_dim=256, pretrained=True, dropout=0.3):
+    def __init__(
+        self,
+        embedding_dim=256,
+        pretrained=True,
+        dropout=0.3,
+        trainable_backbone_layers=4,
+    ):
         super().__init__()
 
         # Rete siamese con pesi condivisi: la stessa encoder processa sia
         # l'immagine rover sia il crop orbitale.
-        self.encoder = MobileNetV2Encoder(embedding_dim, pretrained, dropout)
+        self.encoder = MobileNetV2Encoder(
+            embedding_dim, pretrained, dropout, trainable_backbone_layers
+        )
 
     def forward_once(self, x):
         # Passaggio singolo attraverso l'encoder condiviso.

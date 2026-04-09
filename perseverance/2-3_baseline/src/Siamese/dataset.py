@@ -1,5 +1,7 @@
 import os
 import csv
+import math
+import random
 import pandas as pd
 from PIL import Image
 import torch
@@ -37,23 +39,39 @@ class MarsCrossViewDataset(Dataset):
         is_train=False,
         include_negatives=True,
         cache_manifest=None,
+        min_negative_distance=100.0,
+        negative_sampling_attempts=100,
     ):
+        # CSV dello split: ogni riga collega una foto rover al suo crop orbitale corretto.
         self.data = pd.read_csv(csv_file)
+        # is_train decide se alcune scelte devono essere randomiche, ad esempio i negativi.
         self.is_train = is_train
+        # Cartella radice del progetto, usata per risolvere i path relativi del CSV.
         self.root_dir = root_dir
+        # Se True il dataset restituisce sia coppie positive sia coppie negative.
         self.include_negatives = include_negatives
+        # Distanza minima, in metri, tra posizione corretta e crop negativo preferito.
+        self.min_negative_distance = min_negative_distance
+        # Numero massimo di tentativi random prima di passare alla ricerca deterministica.
+        self.negative_sampling_attempts = negative_sampling_attempts
+        # Manifest opzionale delle immagini gia' ridimensionate in cache.
         self.cache_manifest = cache_manifest
         self.cache_paths = self._load_cache_manifest(cache_manifest)
+        # Trasformazioni applicate alle immagini prima di passarle alla rete.
         self.ground_transform, self.overhead_transform = get_transform(is_train)
+        # Liste gia' estratte dal dataframe per rendere piu' semplice e veloce
+        # il controllo dei negativi.
         self.crops_ids = self.data["crop_id"].astype(str).tolist()
         self.easting = self.data["easting"].tolist()
         self.northing = self.data["northing"].tolist()
         self.loc_site = self.data["loc_site"].tolist()
 
     def _load_cache_manifest(self, cache_manifest):
+        # Se non viene passato un manifest, le immagini verranno lette dai path originali.
         if not cache_manifest:
             return {}
 
+        # Il manifest collega ogni path originale al corrispondente file in cache.
         cache_paths = {}
         with open(cache_manifest, "r", newline="", encoding="utf-8") as handle:
             reader = csv.DictReader(handle)
@@ -62,8 +80,11 @@ class MarsCrossViewDataset(Dataset):
         return cache_paths
 
     def _resolve_image_path(self, relpath):
+        # Se esiste una versione in cache, usiamo quella per evitare di aprire
+        # immagini enormi durante il training.
         if relpath in self.cache_paths:
             return self.cache_paths[relpath]
+        # Altrimenti torniamo al file originale indicato nel CSV.
         return os.path.join(self.root_dir, relpath)
 
     def __len__(self):
@@ -71,10 +92,69 @@ class MarsCrossViewDataset(Dataset):
             return len(self.data) * 2
         return len(self.data)
 
+    def _distance_between_rows(self, first_index, second_index):
+        # Coordinate rover delle due righe, ricavate dallo split/manifest.
+        first_easting = self.easting[first_index]
+        first_northing = self.northing[first_index]
+        second_easting = self.easting[second_index]
+        second_northing = self.northing[second_index]
+
+        # Se manca una coordinata non possiamo stimare la distanza in modo affidabile.
+        if any(pd.isna(value) for value in [first_easting, first_northing, second_easting, second_northing]):
+            return None
+
+        # Distanza euclidea nel sistema metrico easting/northing.
+        delta_easting = first_easting - second_easting
+        delta_northing = first_northing - second_northing
+        return math.sqrt(delta_easting**2 + delta_northing**2)
+
+    def _is_valid_negative(self, base_index, candidate_index):
+        # Non basta cambiare riga: il crop negativo deve essere diverso da quello corretto.
+        if self.crops_ids[candidate_index] == self.crops_ids[base_index]:
+            return False
+        # Evitiamo anche lo stesso sito, per ridurre negativi troppo ambigui o vicini.
+        if self.loc_site[candidate_index] == self.loc_site[base_index]:
+            return False
+
+        # Quando le coordinate sono disponibili, imponiamo una distanza minima.
+        distance = self._distance_between_rows(base_index, candidate_index)
+        if distance is None:
+            # Se la distanza non e' calcolabile, accettiamo comunque il negativo
+            # purche' abbia superato i controlli su crop e sito.
+            return True
+        return distance >= self.min_negative_distance
+
+    def _get_fallback_negative_index(self, base_index):
+        # Fallback piu' permissivo: serve solo se la distanza minima non permette
+        # di trovare nessun candidato.
+        base_crop_id = self.crops_ids[base_index]
+        base_site = self.loc_site[base_index]
+
+        for offset in range(1, len(self.data)):
+            candidate_index = (base_index + offset) % len(self.data)
+            if (
+                self.crops_ids[candidate_index] != base_crop_id
+                and self.loc_site[candidate_index] != base_site
+            ):
+                return candidate_index
+
+        raise ValueError(
+            "Cannot build a negative pair: all rows have the same crop_id or loc_site."
+        )
+
     def _get_negative_index(self, base_index):
+        if len(self.data) < 2:
+            raise ValueError("Cannot build a negative pair: dataset has fewer than two rows.")
+
         # Indice della riga di partenza: la foto rover resta quella di base,
         # mentre il crop orbitale verra' preso da un'altra riga.
-        base_crop_id = self.crops_ids[base_index]
+        if self.is_train:
+            # In training scegliamo negativi random: ogni epoca puo' vedere
+            # crop sbagliati diversi per la stessa immagine rover.
+            for _ in range(self.negative_sampling_attempts):
+                candidate_index = random.randrange(len(self.data))
+                if self._is_valid_negative(base_index, candidate_index):
+                    return candidate_index
 
         # Scorriamo le righe successive in modo deterministico.
         # Questa strategia va bene per validation/test, perche' produce sempre
@@ -85,14 +165,13 @@ class MarsCrossViewDataset(Dataset):
             candidate_index = (base_index + offset) % len(self.data)
 
             # Un negativo deve riferirsi a una posizione/crop diversa dalla base.
-            # Nella versione Perseverance questa condizione andra' basata su crop_id.
-            if self.crops_ids[candidate_index] != base_crop_id:
+            # Inoltre preferiamo siti diversi e distanza metrica sufficiente.
+            if self._is_valid_negative(base_index, candidate_index):
                 return candidate_index
 
-        # Se non troviamo nessuna riga diversa, non possiamo costruire coppie negative.
-        raise ValueError(
-            "Cannot build a negative pair: all rows have the same crop_id."
-        )
+        # Se la regola con distanza minima e' troppo restrittiva, proviamo almeno
+        # a trovare un crop su un sito diverso.
+        return self._get_fallback_negative_index(base_index)
 
     def __getitem__(self, index):
         # Con include_negatives=True ogni riga del CSV produce due sample:
@@ -160,6 +239,7 @@ if __name__ == "__main__":
         is_train=True,
         include_negatives=True,
         cache_manifest="cache/perseverance_images_manifest.csv",
+        min_negative_distance=100.0,
     )
 
     positive_sample = dataset[0]
