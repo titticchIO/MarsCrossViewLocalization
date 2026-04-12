@@ -43,6 +43,24 @@ def contrastive_accuracy(distance, label, threshold=0.5):
     return (pred_positive == true_positive).float().mean()
 
 
+def find_best_threshold(
+    distance, label, min_threshold=0.0, max_threshold=1.5, steps=151
+):
+    thresholds = torch.linspace(min_threshold, max_threshold, steps)
+
+    best_acc = 0.0
+    best_threshold = 0.5
+
+    true_positive = label == 1.0
+    for threshold in thresholds:
+        pred_positive = distance <= threshold
+        acc = (pred_positive == true_positive).float().mean().item()
+        if acc > best_acc:
+            best_acc = acc
+            best_threshold = threshold.item()
+    return best_threshold, best_acc
+
+
 def train_one_epoch(model, loader, criterion, optimizer, device):
     # Modalita' training: attiva layer come Dropout.
     model.train()
@@ -93,6 +111,9 @@ def evaluate(model, loader, criterion, device):
     positive_count = 0
     negative_count = 0
     num_batches = 0
+
+    all_distances = []
+    all_labels = []
     for batch in tqdm(loader, desc="Eval", leave=False):
         # Anche in evaluation i tensori devono stare sullo stesso device del modello.
         ground = batch["ground"].to(device)
@@ -106,6 +127,9 @@ def evaluate(model, loader, criterion, device):
 
         eval_loss += loss.item()
         eval_acc += acc.item()
+
+        all_distances.append(output["distance"].detach().cpu())
+        all_labels.append(label.detach().cpu())
 
         # Maschere booleane per separare distanze di coppie positive e negative.
         positive_mask = label == 1.0
@@ -128,11 +152,21 @@ def evaluate(model, loader, criterion, device):
         negative_distance_sum / negative_count if negative_count else 0.0
     )
 
+    all_distances = torch.cat(all_distances)
+    all_labels = torch.cat(all_labels)
+
+    best_threshold, best_threshold_acc = find_best_threshold(
+        all_distances,
+        all_labels,
+    )
+
     return (
         eval_loss / num_batches,
         eval_acc / num_batches,
         positive_distance_mean,
         negative_distance_mean,
+        best_threshold,
+        best_threshold_acc,
     )
 
 
@@ -182,6 +216,11 @@ def parse_args():
         "--output-dir",
         default="log/crossview",
         help="Directory where training checkpoints are saved.",
+    )
+    parser.add_argument(
+        "--resume",
+        default=None,
+        help="Path to a checkpoint to resume training from (e.g., best.pt or last.pt).",
     )
     return parser.parse_args()
 
@@ -245,7 +284,21 @@ if __name__ == "__main__":
     # Tiene traccia anche della miglior accuracy, che puo' scegliere un'epoca diversa.
     best_val_acc = 0.0
 
-    for epoch in range(args.epochs):
+    start_epoch = 0
+
+    if args.resume is not None:
+        resume_checkpoint = torch.load(args.resume, map_location=device)
+
+        model.load_state_dict(resume_checkpoint["model_state_dict"])
+        optimizer.load_state_dict(resume_checkpoint["optimizer_state_dict"])
+
+        start_epoch = resume_checkpoint["epoch"]
+        best_val_loss = resume_checkpoint.get("val_loss", best_val_loss)
+        best_val_acc = resume_checkpoint.get("val_acc", best_val_acc)
+
+        print(f"Resumed from {args.resume} at epoch {start_epoch}")
+
+    for epoch in range(start_epoch, args.epochs):
         # Una epoca di training aggiorna i pesi del modello.
         train_loss, train_acc = train_one_epoch(
             model=model,
@@ -256,7 +309,14 @@ if __name__ == "__main__":
         )
 
         # Evaluation misura il modello senza aggiornare i pesi.
-        val_loss, val_acc, val_pos_dist, val_neg_dist = evaluate(
+        (
+            val_loss,
+            val_acc,
+            val_pos_dist,
+            val_neg_dist,
+            val_best_threshold,
+            val_best_threshold_acc,
+        ) = evaluate(
             model=model,
             loader=val_loader,
             criterion=criterion,
@@ -271,7 +331,9 @@ if __name__ == "__main__":
             f"- val_loss: {val_loss:.4f} "
             f"- val_acc: {val_acc:.4f} "
             f"- val_pos_dist: {val_pos_dist:.4f} "
-            f"- val_neg_dist: {val_neg_dist:.4f}"
+            f"- val_neg_dist: {val_neg_dist:.4f} "
+            f"- val_best_threshold: {val_best_threshold:.4f} "
+            f"- val_best_threshold_acc: {val_best_threshold_acc:.4f}"
         )
 
         # Checkpoint completo per riprendere o analizzare il training.
@@ -285,6 +347,8 @@ if __name__ == "__main__":
             "val_acc": val_acc,
             "val_pos_dist": val_pos_dist,
             "val_neg_dist": val_neg_dist,
+            "val_best_threshold": val_best_threshold,
+            "val_best_threshold_acc": val_best_threshold_acc,
             "args": vars(args),
         }
         # last.pt viene sovrascritto a ogni epoca; epoch_XXX.pt conserva la storia.
