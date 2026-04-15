@@ -41,6 +41,7 @@ class MarsCrossViewDataset(Dataset):
         cache_manifest=None,
         min_negative_distance=100.0,
         negative_sampling_attempts=100,
+        hard_negative_prob=1.0,
     ):
         # CSV dello split: ogni riga collega una foto rover al suo crop orbitale corretto.
         self.data = pd.read_csv(csv_file)
@@ -54,6 +55,9 @@ class MarsCrossViewDataset(Dataset):
         self.min_negative_distance = min_negative_distance
         # Numero massimo di tentativi random prima di passare alla ricerca deterministica.
         self.negative_sampling_attempts = negative_sampling_attempts
+        # Probabilita' di usare un hard negative pre-generato quando la coppia e' negativa.
+        # A 1.0 mantiene il comportamento precedente: se il CSV ha hard negatives, li usa sempre.
+        self.hard_negative_prob = hard_negative_prob
         # Manifest opzionale delle immagini gia' ridimensionate in cache.
         self.cache_manifest = cache_manifest
         self.cache_paths = self._load_cache_manifest(cache_manifest)
@@ -65,6 +69,7 @@ class MarsCrossViewDataset(Dataset):
         self.easting = self.data["easting"].tolist()
         self.northing = self.data["northing"].tolist()
         self.loc_site = self.data["loc_site"].tolist()
+        self.has_hard_negative_crops = "hard_negative_crop_relpath" in self.data.columns
 
     def _load_cache_manifest(self, cache_manifest):
         # Se non viene passato un manifest, le immagini verranno lette dai path originali.
@@ -190,18 +195,33 @@ class MarsCrossViewDataset(Dataset):
         # Riga base: contiene la foto rover e il crop orbitale corretto.
         row = self.data.iloc[base_index]
         overhead_row = row
+        hard_negative_relpath = None
+        hard_negative_crop_id = None
         if not is_positive:
-            # Per una coppia negativa teniamo la foto rover della riga base,
-            # ma prendiamo il crop orbitale da un'altra riga.
-            overhead_row = self.data.iloc[self._get_negative_index(base_index)]
+            if (
+                self.has_hard_negative_crops
+                and random.random() < self.hard_negative_prob
+                and pd.notna(row["hard_negative_crop_relpath"])
+                and str(row["hard_negative_crop_relpath"]).strip()
+            ):
+                # Con una certa probabilita' usiamo il crop hard negative gia' generato.
+                hard_negative_relpath = row["hard_negative_crop_relpath"]
+                hard_negative_crop_id = row.get("hard_negative_crop_id", "hard_negative")
+            else:
+                # Altrimenti teniamo la foto rover della riga base,
+                # ma prendiamo il crop orbitale da un'altra riga.
+                overhead_row = self.data.iloc[self._get_negative_index(base_index)]
 
         # Path della foto rover e del crop orbitale usato nella coppia.
         ground_path = self._resolve_image_path(row["image_relpath"])
-        overhead_path = self._resolve_image_path(overhead_row["crop_relpath"])
+        if hard_negative_relpath is not None:
+            overhead_path = self._resolve_image_path(hard_negative_relpath)
+        else:
+            overhead_path = self._resolve_image_path(overhead_row["crop_relpath"])
 
         # Metadati della riga base e del crop orbitale scelto.
         crop_id = row["crop_id"]
-        overhead_crop_id = overhead_row["crop_id"]
+        overhead_crop_id = hard_negative_crop_id if hard_negative_crop_id is not None else overhead_row["crop_id"]
         easting = row["easting"]
         northing = row["northing"]
         loc_site = row["loc_site"]

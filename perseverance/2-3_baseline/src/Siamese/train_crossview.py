@@ -2,9 +2,9 @@ import argparse
 import sys
 from pathlib import Path
 
-SRC_DIR = Path(__file__).resolve().parents[1]
-if str(SRC_DIR) not in sys.path:
-    sys.path.insert(0, str(SRC_DIR))
+for _p in (Path(__file__).resolve().parents[1], Path(__file__).resolve().parents[3] / "_shared" / "src"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 import torch
 import torch.nn as nn
@@ -14,6 +14,7 @@ from tqdm import tqdm
 
 from Siamese.dataset import MarsCrossViewDataset
 from Siamese.model import CrossViewSiameseNetwork
+from training_history import upsert_metrics_row
 
 
 class ContrastiveLoss(nn.Module):
@@ -211,6 +212,15 @@ def parse_args():
         default=100,
         help="Random attempts used to find a valid train-time negative pair.",
     )
+    parser.add_argument(
+        "--hard-negative-prob",
+        type=float,
+        default=1.0,
+        help=(
+            "Probability of using a precomputed hard negative for train negative pairs "
+            "when the train CSV contains hard_negative_crop_relpath."
+        ),
+    )
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument(
         "--output-dir",
@@ -222,7 +232,10 @@ def parse_args():
         default=None,
         help="Path to a checkpoint to resume training from (e.g., best.pt or last.pt).",
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if not 0.0 <= args.hard_negative_prob <= 1.0:
+        raise ValueError("--hard-negative-prob must be between 0.0 and 1.0")
+    return args
 
 
 if __name__ == "__main__":
@@ -244,6 +257,7 @@ if __name__ == "__main__":
         cache_manifest=args.cache_manifest,
         min_negative_distance=args.min_negative_distance,
         negative_sampling_attempts=args.negative_sampling_attempts,
+        hard_negative_prob=args.hard_negative_prob,
     )
 
     # DataLoader di training: crea batch e mischia i sample a ogni epoca.
@@ -263,6 +277,7 @@ if __name__ == "__main__":
         cache_manifest=args.cache_manifest,
         min_negative_distance=args.min_negative_distance,
         negative_sampling_attempts=args.negative_sampling_attempts,
+        hard_negative_prob=0.0,
     )
 
     # In validation non mischiamo i sample, cosi' le metriche restano riproducibili.
@@ -334,6 +349,22 @@ if __name__ == "__main__":
             f"- val_neg_dist: {val_neg_dist:.4f} "
             f"- val_best_threshold: {val_best_threshold:.4f} "
             f"- val_best_threshold_acc: {val_best_threshold_acc:.4f}"
+        )
+
+        upsert_metrics_row(
+            output_dir / "metrics.csv",
+            {
+                "epoch": epoch + 1,
+                "lr": optimizer.param_groups[0]["lr"],
+                "train_loss": train_loss,
+                "train_acc": train_acc,
+                "val_loss": val_loss,
+                "val_acc": val_acc,
+                "val_pos_dist": val_pos_dist,
+                "val_neg_dist": val_neg_dist,
+                "val_best_threshold": val_best_threshold,
+                "val_best_threshold_acc": val_best_threshold_acc,
+            },
         )
 
         # Checkpoint completo per riprendere o analizzare il training.
