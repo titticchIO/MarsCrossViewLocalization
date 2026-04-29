@@ -1,0 +1,24 @@
+# Local Data Layout
+
+This repository tracks source code, CSV manifests/splits, and experiment summaries.
+Large raw PDS products, raster mosaics, training caches, and model checkpoints are kept outside Git.
+
+## In the Repository
+
+- `perseverance/`: Perseverance codebase and manifests organized by phase (`1_dataset/`, `2-3_baseline/`, `_shared/`).
+- `perseverance/orbit_perseverance/`: local HiRISE orbital raster/DEM products and generated crops (gitignored).
+- `curiosity/`: initial exploratory Curiosity/S5Mars pipeline, manifests.
+- `docs/`: local data layout guide.
+- `local_data/raw_pds/`: optional local raw PDS products kept in a single ignored folder.
+
+## External / Secondary Storage
+
+Large local datasets and raw downloads can be kept on a secondary drive (e.g., `D:\MarsCrossViewLocalization_data`) and passed via script arguments:
+
+- `rover_perseverance/`: downloaded Perseverance NavCam PNG/XML files.
+- `cache/`: resized image caches and temporary pseudo-BEV renders.
+- `log/`: model checkpoints (`*.pt`) and per-epoch training histories.
+
+## Notes
+
+- `local_data/`, `cache/`, `tmp/`, `log/`, `rover_perseverance/`, `perseverance/orbit_perseverance/`, and checkpoints are ignored by Git.
