@@ -1,0 +1,48 @@
+{
+  "buffer_m": 100.0,
+  "distance_to_train_m": {
+    "test": {
+      "count": 83,
+      "median": 247.30242952708716,
+      "min": 100.52830960107711,
+      "p10": 112.78881310631313,
+      "p90": 665.9590124382327
+    },
+    "val": {
+      "count": 83,
+      "median": 245.80132528629713,
+      "min": 100.90910489148168,
+      "p10": 120.41029501066369,
+      "p90": 694.6074773652304
+    }
+  },
+  "mode": "buffered",
+  "orbital_mpp": 0.25,
+  "overlap": {
+    "test_train": 0,
+    "test_val": 0,
+    "train_val": 0
+  },
+  "splits": {
+    "excluded_buffer": {
+      "groups": 313,
+      "rows": 313,
+      "sites": 57
+    },
+    "test": {
+      "groups": 83,
+      "rows": 83,
+      "sites": 43
+    },
+    "train": {
+      "groups": 73,
+      "rows": 73,
+      "sites": 29
+    },
+    "val": {
+      "groups": 83,
+      "rows": 83,
+      "sites": 46
+    }
+  }
+}
