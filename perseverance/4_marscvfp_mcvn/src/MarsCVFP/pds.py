@@ -186,8 +186,9 @@ class PdsRgbRaster:
     def __init__(self, raster_path: Path, label_path: Path) -> None:
         root = ET.parse(label_path).getroot()
         meta = parse_array_metadata(root)
-        if meta["data_type"] != "UnsignedByte" or meta["bands"] != 3:
+        if meta["data_type"] != "UnsignedByte" or meta["bands"] not in (1, 3):
             raise RuntimeError(f"Unsupported orbital raster: {meta['data_type']} bands={meta['bands']}")
+        self.bands = meta["bands"]
         self.width = meta["width"]
         self.height = meta["height"]
         self.data = np.memmap(raster_path, dtype=np.uint8, mode="r", offset=meta["offset"], shape=tuple(meta["axis_sizes"]))
@@ -207,7 +208,13 @@ class PdsRgbRaster:
         slices[self.line_axis] = slice(ry0, ry1)
         slices[self.sample_axis] = slice(rx0, rx1)
         data = np.asarray(self.data[tuple(slices)])
-        data = np.moveaxis(data, [self.line_axis, self.sample_axis, self.band_axis], [0, 1, 2])
+        if self.band_axis is not None:
+            data = np.moveaxis(data, [self.line_axis, self.sample_axis, self.band_axis], [0, 1, 2])
+        else:
+            # Single-band (grayscale) orbital basemap, e.g. the Gale HiRISE mosaic.
+            data = np.moveaxis(data, [self.line_axis, self.sample_axis], [0, 1])[:, :, None]
+        if data.shape[2] == 1:
+            data = np.repeat(data, 3, axis=2)
         crop = np.zeros((crop_size, crop_size, 3), dtype=np.uint8)
         crop[ry0 - y0 : ry0 - y0 + data.shape[0], rx0 - x0 : rx0 - x0 + data.shape[1]] = data
         return crop

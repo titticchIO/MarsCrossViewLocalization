@@ -22,7 +22,7 @@ class MCVNConfig:
     drop_path_rate: float = 0.0
 
 
-def _variant_config(name: str, image_size: int, pretrained: bool) -> MCVNConfig:
+def _variant_config(name: str, image_size: int, pretrained: bool, drop_path_rate: float = 0.0) -> MCVNConfig:
     normalized = name.lower()
     if normalized in {"mcvn_b", "mcvn-base", "base"}:
         return MCVNConfig(
@@ -32,6 +32,7 @@ def _variant_config(name: str, image_size: int, pretrained: bool) -> MCVNConfig:
             num_heads=12,
             model_name="vit_base_patch16_224",
             pretrained_vit=pretrained,
+            drop_path_rate=drop_path_rate,
         )
     if normalized in {"mcvn_s", "mcvn-small", "small"}:
         return MCVNConfig(
@@ -41,6 +42,7 @@ def _variant_config(name: str, image_size: int, pretrained: bool) -> MCVNConfig:
             num_heads=6,
             model_name="vit_small_patch16_224",
             pretrained_vit=pretrained,
+            drop_path_rate=drop_path_rate,
         )
     if normalized in {"mcvn_tiny", "tiny", "debug"}:
         return MCVNConfig(
@@ -50,6 +52,7 @@ def _variant_config(name: str, image_size: int, pretrained: bool) -> MCVNConfig:
             num_heads=3,
             model_name="vit_tiny_patch16_224",
             pretrained_vit=False,
+            drop_path_rate=drop_path_rate,
         )
     raise ValueError("model must be one of: mcvn_b, mcvn_s, mcvn_tiny")
 
@@ -168,9 +171,13 @@ class MCVN(nn.Module):
         image_size: int = 400,
         pretrained_vit: bool = True,
         config: MCVNConfig | None = None,
+        drop_path_rate: float = 0.0,
     ) -> None:
         super().__init__()
-        self.config = config or _variant_config(model, image_size=image_size, pretrained=pretrained_vit)
+        self.config = config or _variant_config(
+            model, image_size=image_size, pretrained=pretrained_vit, drop_path_rate=drop_path_rate
+        )
+        self._frozen_vit_blocks = 0
         if self.config.depth % self.config.fim_stages != 0:
             raise ValueError("ViT depth must be divisible by fim_stages.")
         try:
@@ -235,6 +242,104 @@ class MCVN(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.forward_features(x)["dense"]  # type: ignore[return-value]
+
+    def freeze_vit_blocks(self, num_blocks: int) -> None:
+        """Freeze the ViT stem and the first ``num_blocks`` transformer blocks.
+
+        The MSFPS CNN branch, the FIM fusion modules and the remaining ViT
+        blocks stay trainable. This mirrors the partial fine-tuning used for the
+        earlier Siamese backbone and is the strongest lever against overfitting
+        on the small ORR dataset. Frozen modules are also kept in ``eval()``
+        during training (see :meth:`train`) so stochastic depth is not applied to
+        layers we never update.
+        """
+        self._frozen_vit_blocks = max(0, min(int(num_blocks), len(self.vit.blocks)))
+        if self._frozen_vit_blocks <= 0:
+            return
+        self.vit.cls_token.requires_grad_(False)
+        self.vit.pos_embed.requires_grad_(False)
+        for param in self.vit.patch_embed.parameters():
+            param.requires_grad_(False)
+        for block in self.vit.blocks[: self._frozen_vit_blocks]:
+            for param in block.parameters():
+                param.requires_grad_(False)
+
+    def train(self, mode: bool = True) -> "MCVN":
+        super().train(mode)
+        if mode and self._frozen_vit_blocks > 0:
+            self.vit.patch_embed.eval()
+            for block in self.vit.blocks[: self._frozen_vit_blocks]:
+                block.eval()
+        return self
+
+
+class DinoDenseEncoder(nn.Module):
+    """Frozen DINOv2 backbone with a small trainable projection head.
+
+    Designed for cross-region generalization: the backbone stays frozen so the
+    trainable capacity (a 1x1-conv head) is too small to memorize region-specific
+    texture statistics. Exposes the same ``forward_features`` contract as MCVN
+    (an L2-normalized "dense" map plus a "pooled" vector), so it plugs into the
+    existing masked_dense_cosine training and sliding-window evaluation.
+    """
+
+    def __init__(
+        self,
+        model_name: str = "vit_small_patch14_reg4_dinov2.lvd142m",
+        image_size: int = 392,
+        out_dim: int = 256,
+        pretrained: bool = True,
+    ) -> None:
+        super().__init__()
+        try:
+            import timm
+        except ImportError as exc:
+            raise ImportError("DinoDenseEncoder requires timm. Install requirements.txt first.") from exc
+        self.image_size = int(image_size)
+        self.backbone = timm.create_model(
+            model_name,
+            pretrained=pretrained,
+            img_size=self.image_size,
+            num_classes=0,
+            global_pool="",
+        )
+        for param in self.backbone.parameters():
+            param.requires_grad_(False)
+        self.backbone.eval()
+        patch = self.backbone.patch_embed.patch_size
+        self.patch_size = patch[0] if isinstance(patch, (tuple, list)) else int(patch)
+        if self.image_size % self.patch_size != 0:
+            raise ValueError(f"image_size {self.image_size} must be divisible by patch size {self.patch_size}.")
+        self.grid = self.image_size // self.patch_size
+        feat_dim = self.backbone.embed_dim
+        self.head = nn.Sequential(
+            nn.Conv2d(feat_dim, feat_dim, 1),
+            nn.GELU(),
+            nn.Conv2d(feat_dim, out_dim, 1),
+        )
+
+    @property
+    def feature_dim(self) -> int:
+        return self.head[-1].out_channels
+
+    def forward_features(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
+        with torch.no_grad():
+            tokens = self.backbone.forward_features(x)
+        patch_tokens = tokens[:, self.backbone.num_prefix_tokens :]
+        bsz = x.shape[0]
+        dense = patch_tokens.transpose(1, 2).reshape(bsz, -1, self.grid, self.grid)
+        dense = self.head(dense.float())
+        dense = F.normalize(dense, p=2, dim=1)
+        pooled = F.normalize(dense.mean(dim=(2, 3)), p=2, dim=1)
+        return {"dense": dense, "pooled": pooled}
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.forward_features(x)["dense"]
+
+    def train(self, mode: bool = True) -> "DinoDenseEncoder":
+        super().train(mode)
+        self.backbone.eval()
+        return self
 
 
 class MarsCVFPHead(nn.Module):

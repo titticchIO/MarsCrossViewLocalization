@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from MarsCVFP.losses import masked_dense_cosine
 from MarsCVFP.matching import pyramid_feature_census_score
-from MarsCVFP.model import MCVN
+from MarsCVFP.model import MCVN, DinoDenseEncoder
 from MarsCVFP.pds import PdsRgbRaster, read_hirise_crop_upsampled
 
 
@@ -445,11 +445,18 @@ def score_keypoint_baseline(
 def load_checkpoint(path: Path, device: torch.device) -> tuple[MCVN, dict[str, Any]]:
     checkpoint = torch.load(path, map_location=device, weights_only=False)
     args = checkpoint.get("args", {})
-    model = MCVN(
-        model=str(args.get("model", "mcvn_b")),
-        image_size=int(args.get("image_size", 400)),
-        pretrained_vit=False,
-    ).to(device)
+    model_name = str(args.get("model", "mcvn_b"))
+    if model_name == "dinov2_s":
+        model = DinoDenseEncoder(
+            image_size=int(args.get("image_size", 392)),
+            pretrained=False,
+        ).to(device)
+    else:
+        model = MCVN(
+            model=model_name,
+            image_size=int(args.get("image_size", 400)),
+            pretrained_vit=False,
+        ).to(device)
     state = checkpoint.get("teacher") or checkpoint.get("student")
     model.load_state_dict(state)
     model.eval()

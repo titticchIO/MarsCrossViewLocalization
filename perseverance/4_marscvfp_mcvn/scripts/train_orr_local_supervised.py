@@ -1,4 +1,13 @@
 from __future__ import annotations
+# --- bootstrap: espone ogni src/ e scripts/ di fase su sys.path ---
+import sys as _sys
+from pathlib import Path as _Path
+_PERS = _Path(__file__).resolve().parents[2]
+for _d in sorted(_PERS.glob('*/src')) + sorted(_PERS.glob('*/scripts')):
+    if str(_d) not in _sys.path:
+        _sys.path.insert(0, str(_d))
+# --- fine bootstrap ---
+
 
 import argparse
 import csv
@@ -18,12 +27,10 @@ from torchvision.transforms import functional as TF
 from torchvision import transforms
 from tqdm import tqdm
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
 
 from MarsCVFP.dataset import ORRMCVLDDataset
 from MarsCVFP.losses import masked_dense_cosine
-from MarsCVFP.model import MCVN
+from MarsCVFP.model import MCVN, DinoDenseEncoder
 from MarsCVFP.pds import PdsRgbRaster, read_hirise_crop_upsampled
 
 
@@ -616,9 +623,11 @@ def main() -> None:
     parser.add_argument("--train-csv", type=Path, required=True)
     parser.add_argument("--val-csv", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, default=Path("log/orr_local_supervised_mcvn_s"))
-    parser.add_argument("--model", choices=["mcvn_b", "mcvn_s", "mcvn_tiny"], default="mcvn_s")
+    parser.add_argument("--model", choices=["mcvn_b", "mcvn_s", "mcvn_tiny", "dinov2_s"], default="mcvn_s")
     parser.add_argument("--image-size", type=int, default=400)
     parser.add_argument("--pretrained-vit", action="store_true")
+    parser.add_argument("--drop-path-rate", type=float, default=0.0, help="ViT stochastic depth rate (regularizer; 0 disables).")
+    parser.add_argument("--freeze-vit-blocks", type=int, default=0, help="Freeze the ViT stem and the first N transformer blocks (anti-overfit).")
     parser.add_argument("--epochs", type=int, default=60)
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--num-workers", type=int, default=4)
@@ -702,8 +711,27 @@ def main() -> None:
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers, pin_memory=True)
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=args.num_workers, pin_memory=True)
 
-    model = MCVN(model=args.model, image_size=args.image_size, pretrained_vit=args.pretrained_vit).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    if args.model == "dinov2_s":
+        if args.image_size % 14 != 0:
+            raise ValueError("dinov2_s uses patch14: pass an --image-size divisible by 14 (e.g. 392).")
+        model = DinoDenseEncoder(image_size=args.image_size, pretrained=args.pretrained_vit).to(device)
+    else:
+        model = MCVN(
+            model=args.model,
+            image_size=args.image_size,
+            pretrained_vit=args.pretrained_vit,
+            drop_path_rate=args.drop_path_rate,
+        ).to(device)
+        if args.freeze_vit_blocks > 0:
+            model.freeze_vit_blocks(args.freeze_vit_blocks)
+    trainable_params = [p for p in model.parameters() if p.requires_grad]
+    frozen_count = sum(p.numel() for p in model.parameters() if not p.requires_grad)
+    print(
+        f"Trainable params: {sum(p.numel() for p in trainable_params):,} | "
+        f"Frozen: {frozen_count:,} | drop_path={args.drop_path_rate} "
+        f"freeze_vit_blocks={args.freeze_vit_blocks}"
+    )
+    optimizer = torch.optim.AdamW(trainable_params, lr=args.lr, weight_decay=args.weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs)
     scaler = torch.amp.GradScaler(device="cuda", enabled=amp_enabled)
 
