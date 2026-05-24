@@ -1,4 +1,13 @@
 from __future__ import annotations
+# --- bootstrap: espone ogni src/ e scripts/ di fase su sys.path ---
+import sys as _sys
+from pathlib import Path as _Path
+_PERS = _Path(__file__).resolve().parents[2]
+for _d in sorted(_PERS.glob('*/src')) + sorted(_PERS.glob('*/scripts')):
+    if str(_d) not in _sys.path:
+        _sys.path.insert(0, str(_d))
+# --- fine bootstrap ---
+
 
 import argparse
 import csv
@@ -18,8 +27,6 @@ try:
 except ImportError:  # Optional dependency: only needed for SIFT/ORB baselines.
     cv2 = None
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
 
 from MarsCVFP.losses import masked_dense_cosine
 from MarsCVFP.matching import pyramid_feature_census_score
@@ -375,12 +382,11 @@ def score_rgb_baselines(
 
 def keypoint_match_score(
     detector: Any,
-    rover_gray_u8: np.ndarray,
+    rover_keypoints: Any,
+    rover_desc: np.ndarray | None,
     candidate_gray_u8: np.ndarray,
-    mask_u8: np.ndarray,
     norm_type: int,
 ) -> float:
-    rover_keypoints, rover_desc = detector.detectAndCompute(rover_gray_u8, mask_u8)
     cand_keypoints, cand_desc = detector.detectAndCompute(candidate_gray_u8, None)
     if rover_desc is None or cand_desc is None or len(rover_keypoints) < 4 or len(cand_keypoints) < 4:
         return 0.0
@@ -409,6 +415,7 @@ def score_keypoint_baseline(
     candidates: list[np.ndarray],
     mask_np: np.ndarray,
     score_mode: str,
+    workers: int = 1,
 ) -> np.ndarray:
     if cv2 is None:
         raise RuntimeError(
@@ -427,19 +434,22 @@ def score_keypoint_baseline(
         norm_type = cv2.NORM_HAMMING
     else:
         raise ValueError(f"Unsupported keypoint baseline: {score_mode}")
-    return np.asarray(
-        [
-            keypoint_match_score(
-                detector,
-                rover_gray_u8,
-                np.clip(grayscale(candidate), 0, 255).astype(np.uint8),
-                mask_u8,
-                norm_type,
-            )
-            for candidate in candidates
-        ],
-        dtype=np.float32,
-    )
+    # Detect rover keypoints/descriptors once; identical across all candidates of this sample.
+    rover_keypoints, rover_desc = detector.detectAndCompute(rover_gray_u8, mask_u8)
+    cand_grays = [np.clip(grayscale(candidate), 0, 255).astype(np.uint8) for candidate in candidates]
+
+    def score_one(candidate_gray_u8: np.ndarray) -> float:
+        return keypoint_match_score(detector, rover_keypoints, rover_desc, candidate_gray_u8, norm_type)
+
+    if workers > 1:
+        # OpenCV releases the GIL inside detectAndCompute/BFMatcher, so threads scale on CPU cores.
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            scores = list(pool.map(score_one, cand_grays))
+    else:
+        scores = [score_one(g) for g in cand_grays]
+    return np.asarray(scores, dtype=np.float32)
 
 
 def load_checkpoint(path: Path, device: torch.device) -> tuple[MCVN, dict[str, Any]]:
@@ -579,6 +589,12 @@ def main() -> None:
     parser.add_argument("--directions", default="E")
     parser.add_argument("--step-m", type=float, default=1.0)
     parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument(
+        "--keypoint-workers",
+        type=int,
+        default=1,
+        help="Threads for SIFT/ORB candidate scoring (OpenCV releases the GIL). Try os.cpu_count().",
+    )
     parser.add_argument("--max-samples", type=int, default=0)
     parser.add_argument(
         "--selection-mode",
@@ -689,7 +705,9 @@ def main() -> None:
                 elif args.score_mode in rgb_modes:
                     scores = score_rgb_baselines(rover_np, candidates, mask_np, args.score_mode)
                 else:
-                    scores = score_keypoint_baseline(rover_np, candidates, mask_np, args.score_mode)
+                    scores = score_keypoint_baseline(
+                        rover_np, candidates, mask_np, args.score_mode, args.keypoint_workers
+                    )
                 best_index = int(np.nanargmax(scores))
                 selected_sample_m, selected_line_m, selection_index, selected_score = select_offset(
                     scores,

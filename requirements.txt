@@ -8,6 +8,7 @@ tqdm
 torch
 torchvision
 timm
+opencv-python-headless
 
 # Optional: needed to regenerate orbital crops from PDS/HiRISE rasters (requires GDAL/rasterio)
 # rasterio
