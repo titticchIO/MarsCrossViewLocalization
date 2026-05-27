@@ -68,3 +68,10 @@ perseverance/1_dataset/mapping/perseverance_kfold/
 orto.sh
 docs/*.pdf
 notebook/MarsCrossViewLocalization.ipynb
+
+# Downloaded PDS Atlas scripts and Zenodo datasets
+download_scripts/
+mosaic_scripts/
+pdsimg-atlas-wget_*/
+pdsimg-atlas-wget_*.sh
+zenodo_crossview_pairs/

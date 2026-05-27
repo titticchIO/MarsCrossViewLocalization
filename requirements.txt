@@ -12,3 +12,7 @@ opencv-python-headless
 
 # Optional: needed to regenerate orbital crops from PDS/HiRISE rasters (requires GDAL/rasterio)
 # rasterio
+
+# Optional: needed only for the archived PaperTransGeo LLMDet + SAM2 mask pipeline
+# transformers>=4.55
+# sam2
