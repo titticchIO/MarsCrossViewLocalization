@@ -20,6 +20,9 @@ import torch
 from PIL import Image
 from tqdm import tqdm
 
+import sys
+from PaperTransGeo.model import TransGeoDualEncoder, is_paper_transgeo_checkpoint
+from PaperTransGeo.dataset import get_transgeo_transform
 from evaluate_retrieval_best import (
     get_float,
     load_cache_manifest,
@@ -98,7 +101,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--backbone",
-        choices=["mobilenet_v2", "resnet18"],
+        choices=["mobilenet_v2", "resnet18", "transgeo_deit_small_distilled"],
         default=None,
     )
     parser.add_argument("--map-resolution-meters-per-pixel", type=float, default=0.25)
@@ -351,6 +354,39 @@ def summarize(rows: list[dict[str, object]], thresholds: list[float]) -> None:
                 f"{within_rate(top10_errors, threshold):.4f}"
             )
 
+
+
+def load_mixed_model(checkpoint_path, device, patch_aggregation, backbone):
+    import torch
+    checkpoint = torch.load(checkpoint_path, map_location=device)
+    checkpoint_backbone = str(checkpoint.get("args", {}).get("backbone", ""))
+    if is_paper_transgeo_checkpoint(checkpoint):
+        ckpt_args = checkpoint["args"]
+        model = TransGeoDualEncoder(
+            backbone=checkpoint_backbone,
+            image_size=int(ckpt_args.get("image_size", 256)),
+            patch_size=int(ckpt_args.get("patch_size", 16)),
+            transformer_dim=int(ckpt_args.get("transformer_dim", 384)),
+            num_layers=int(ckpt_args.get("num_layers", 12)),
+            num_heads=int(ckpt_args.get("num_heads", 6)),
+            embedding_dim=int(ckpt_args.get("embedding_dim", 32)),
+            dropout=float(ckpt_args.get("dropout", 0.0)),
+            pooling=str(ckpt_args.get("pooling", "mean")),
+            pretrained_transgeo=False,
+        )
+        model.load_state_dict(checkpoint["model_state_dict"])
+        model.backbone = checkpoint_backbone
+        model._localization_model_family = "paper_transgeo"
+        model._localization_image_size = int(ckpt_args.get("image_size", 256))
+        model.to(device)
+        model.eval()
+        return model
+    else:
+        model = load_model(checkpoint_path, device, patch_aggregation, backbone)
+        model._localization_model_family = "retrieval"
+        model._localization_image_size = 224
+        return model
+
 def main() -> None:
     args = parse_args()
     device = resolve_device(args.device)
@@ -368,10 +404,26 @@ def main() -> None:
         bottom_ratio=args.ground_patch_bottom,
         patch_aspect_ratio=args.ground_patch_aspect_ratio,
     )
-    model = load_model(args.checkpoint, device, args.patch_aggregation, args.backbone)
+    model = load_mixed_model(args.checkpoint, device, args.patch_aggregation, args.backbone)
     print(f"Backbone: {model.backbone}")
-    ground_transform, overhead_transform = get_transform(is_train=False)
-    print("Transform: Retrieval 224x224")
+    if getattr(model, "_localization_model_family", "retrieval") == "paper_transgeo":
+        image_size = int(getattr(model, "_localization_image_size", 256))
+        ground_transform = get_transgeo_transform(
+            image_size=image_size,
+            is_train=False,
+            augmentation_preset="basic",
+            modality="ground",
+        )
+        overhead_transform = get_transgeo_transform(
+            image_size=image_size,
+            is_train=False,
+            augmentation_preset="basic",
+            modality="aerial",
+        )
+        print(f"Transform: PaperTransGeo {image_size}x{image_size}")
+    else:
+        ground_transform, overhead_transform = get_transform(is_train=False)
+        print("Transform: Retrieval 224x224")
 
     df = pd.read_csv(args.csv)
     if args.max_queries is not None:
