@@ -1,0 +1,4 @@
+split,rows,unique_images,unique_crops,unique_groups,precise_rows,precise_crops,unique_site_drive,mean_black_fraction,mean_contrast_std
+train,2436,2436,1125,53,2436,1125,1125,0.0194,52.89
+val,525,525,179,10,525,179,179,0.0185,54.0
+test,524,524,253,10,524,253,253,0.0168,50.36
