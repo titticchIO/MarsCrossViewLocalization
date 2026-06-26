@@ -1,14 +1,14 @@
 # Local Data Layout
 
-This repository tracks source code, CSV manifests/splits, and experiment summaries.
+This repository tracks source code, CSV manifests/splits, experiment summaries, and thesis sources.
 Large raw PDS products, raster mosaics, training caches, and model checkpoints are kept outside Git.
 
 ## In the Repository
 
-- `perseverance/`: main codebase and manifests organized by phase (`1_dataset/`, `2-3_baseline/`, `4_marscvfp_mcvn/`, `5_particle_filter_transgeo/`, `_shared/`).
+- `perseverance/`: main thesis codebase and manifests organized by phase (`1_dataset/`, `2-3_baseline/`, `4_marscvfp_mcvn/`, `5_particle_filter_transgeo/`, `_shared/`).
 - `perseverance/orbit_perseverance/`: local HiRISE orbital raster/DEM products and generated crops (gitignored).
 - `curiosity/`: initial exploratory Curiosity/S5Mars pipeline, manifests, and ORR feasibility check.
-- `docs/`: local data layout guide.
+- `docs/`: local data layout guide, key dataset/result figures (`docs/figures/`), and SVG architecture diagrams (`docs/diagrams/`).
 - `local_data/raw_pds/`: optional local raw PDS products kept in a single ignored folder.
 
 ## External / Secondary Storage

@@ -13,25 +13,6 @@ venv/
 Thumbs.db
 .vscode/
 ~$*
-*.qgz
-
-# Large local Curiosity/S5Mars datasets and generated previews
-local_data/
-downloads/
-tmp/
-s5mars/
-pds_msl_labels/
-visual_orbit/*.img
-visual_orbit/*.xml
-visual_orbit/crops/
-dem/
-utilities/*.csv
-utilities/*.xml
-*.aux.xml
-s5mars_manifest_stage*.csv
-final_splits/
-previews/
-preview_*.html
 
 # Training outputs and logs
 checkpoints/
@@ -43,11 +24,31 @@ log/
 *.ckpt
 *.log
 
-# Perseverance local datasets, caches, and orbital rasters
-cache/
+# Large local datasets, caches, and downloaded PDS products
+local_data/
+downloads/
+download_scripts/
+mosaic_scripts/
+pdsimg-atlas-wget_*/
+pdsimg-atlas-wget_*.sh
+orto.sh
 *_raw/
 *_cache/
+cache/
+tmp/
+s5mars/
+pds_msl_labels/
+visual_orbit/*.img
+visual_orbit/*.xml
+visual_orbit/crops/
+dem/
+utilities/*.csv
+utilities/*.xml
+*.aux.xml
+zenodo_crossview_pairs/
 rover_perseverance/
+
+# Perseverance orbital rasters and generated crops
 perseverance/orbit_perseverance/m20_orbital_map.xml
 perseverance/orbit_perseverance/m20_orbital_map.img
 perseverance/orbit_perseverance/m20_orbital_dem.img
@@ -64,14 +65,13 @@ perseverance/1_dataset/mapping/perseverance_splits/val_precise.csv
 perseverance/1_dataset/mapping/perseverance_splits/val.csv
 perseverance/1_dataset/mapping/perseverance_kfold/
 
-# Local ORR download script and reference docs
-orto.sh
-docs/*.pdf
-notebook/MarsCrossViewLocalization.ipynb
+# Generated manifests and HTML previews
+s5mars_manifest_stage*.csv
+final_splits/
+previews/
+preview_*.html
 
-# Downloaded PDS Atlas scripts and Zenodo datasets
-download_scripts/
-mosaic_scripts/
-pdsimg-atlas-wget_*/
-pdsimg-atlas-wget_*.sh
-zenodo_crossview_pairs/
+# Large reference PDFs, GIS projects, and scratch notebooks kept locally
+docs/*.pdf
+*.qgz
+notebook/MarsCrossViewLocalization.ipynb
